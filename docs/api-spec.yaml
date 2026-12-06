@@ -1,0 +1,687 @@
+openapi: 3.0.3
+info:
+  title: PrintBridge API
+  version: 1.0.0
+  description: |
+    Backend for a print brokerage shop. Customers order print jobs, the shop outsources them to bigger
+    print shops (vendors), collects the finished work, and the customer pays the balance on pickup.
+
+    Authentication uses an httpOnly cookie named `token`, set by `POST /auth/login`.
+    Send requests with cookies enabled (`credentials: 'include'` in fetch, or a cookie jar in Postman).
+
+    Every JSON response has the shape `{ success, message, data?, meta?, errors? }`.
+
+    Money is always a whole number of kobo (100 kobo = 1 naira), for example `18500000` is NGN 185,000.
+
+    Order workflow: `QUOTED` > `DEPOSIT_PAID` > `SENT_TO_VENDOR` > `IN_PRODUCTION` > `COLLECTED` >
+    `READY_FOR_PICKUP` > `COMPLETED`. An order can also be `CANCELLED` until it is in production.
+servers:
+  - url: http://localhost:3000
+tags:
+  - name: Health
+  - name: Auth
+  - name: Customers
+  - name: Vendors
+  - name: Orders
+  - name: AI
+  - name: Admin
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      security: []
+      responses:
+        '200': { description: Server is running }
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in and receive the auth cookie
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        '200': { description: Logged in. The `token` cookie is set }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { description: Wrong email or password }
+        '403': { description: Account deactivated }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Clear the auth cookie
+      security: []
+      responses:
+        '200': { description: Logged out }
+
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      summary: The logged in user
+      responses:
+        '200': { description: Current user }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Create a staff or admin account (admin only)
+      description: There is no public sign-up. Only an admin can create accounts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 100 }
+                email: { type: string, format: email }
+                password:
+                  {
+                    type: string,
+                    minLength: 8,
+                    maxLength: 72,
+                    description: At least one letter and one number,
+                  }
+                role: { type: string, enum: [staff, admin], default: staff }
+      responses:
+        '201': { description: Account created }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: Email already registered }
+
+  /api/v1/customers:
+    post:
+      tags: [Customers]
+      summary: Create a customer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 100 }
+                phone: { type: string, minLength: 7, maxLength: 20 }
+                email:
+                  {
+                    type: string,
+                    format: email,
+                    description: Needed to email the customer about their order,
+                  }
+                address: { type: string, maxLength: 255 }
+      responses:
+        '201': { description: Customer created }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    get:
+      tags: [Customers]
+      summary: List customers
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Limit' }
+        - {
+            name: q,
+            in: query,
+            description: Search in name and phone,
+            schema: { type: string, maxLength: 100 },
+          }
+      responses:
+        '200': { description: Paginated list }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/customers/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    get:
+      tags: [Customers]
+      summary: Get one customer
+      responses:
+        '200': { description: The customer }
+        '404': { description: Customer not found }
+    patch:
+      tags: [Customers]
+      summary: Update a customer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 2, maxLength: 100 }
+                phone: { type: string, minLength: 7, maxLength: 20 }
+                email: { type: string, format: email }
+                address: { type: string, maxLength: 255 }
+      responses:
+        '200': { description: Updated }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404': { description: Customer not found }
+
+  /api/v1/vendors:
+    post:
+      tags: [Vendors]
+      summary: Create a vendor, a bigger print shop used for outsourcing (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 100 }
+                contactPerson: { type: string, maxLength: 100 }
+                phone: { type: string, minLength: 7, maxLength: 20 }
+                address: { type: string, maxLength: 255 }
+      responses:
+        '201': { description: Vendor created }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    get:
+      tags: [Vendors]
+      summary: List vendors
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Limit' }
+        - {
+            name: q,
+            in: query,
+            description: Search in name and phone,
+            schema: { type: string, maxLength: 100 },
+          }
+      responses:
+        '200': { description: Paginated list }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/vendors/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    get:
+      tags: [Vendors]
+      summary: Get one vendor
+      responses:
+        '200': { description: The vendor }
+        '404': { description: Vendor not found }
+    patch:
+      tags: [Vendors]
+      summary: Update a vendor (admin only)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 2, maxLength: 100 }
+                contactPerson: { type: string, maxLength: 100 }
+                phone: { type: string, minLength: 7, maxLength: 20 }
+                address: { type: string, maxLength: 255 }
+      responses:
+        '200': { description: Updated }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Vendor not found }
+
+  /api/v1/orders:
+    post:
+      tags: [Orders]
+      summary: Create an order (status starts as QUOTED)
+      description: |
+        The order gets a readable reference such as `PB-2026-48213`. The response includes
+        `amountPaid`, `balanceDue` and `allowedNextStatuses`, so a frontend never has to copy the business rules.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customerId, title, quantity, quoteAmount]
+              properties:
+                customerId: { type: string, format: uuid }
+                vendorId:
+                  {
+                    type: string,
+                    format: uuid,
+                    description: Can be added later with PATCH,
+                  }
+                title:
+                  {
+                    type: string,
+                    minLength: 3,
+                    maxLength: 200,
+                    example: 500 brochures A4 tri-fold,
+                  }
+                quantity: { type: integer, minimum: 1, maximum: 10000000 }
+                specs:
+                  {
+                    type: string,
+                    maxLength: 2000,
+                    example: '170gsm gloss, UV spot',
+                  }
+                quoteAmount:
+                  {
+                    type: integer,
+                    minimum: 1,
+                    maximum: 2000000000,
+                    description: 'Price quoted to the customer, in kobo',
+                  }
+                vendorCost:
+                  {
+                    type: integer,
+                    minimum: 1,
+                    maximum: 2000000000,
+                    description: 'What the vendor charges the shop, in kobo',
+                  }
+                dueDate: { type: string, format: date, example: '2026-12-10' }
+      responses:
+        '201':
+          description: Order created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderEnvelope' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404': { description: Customer or vendor not found }
+    get:
+      tags: [Orders]
+      summary: List orders
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Limit' }
+        - {
+            name: q,
+            in: query,
+            description: Search in reference and title,
+            schema: { type: string, maxLength: 100 },
+          }
+        - {
+            name: status,
+            in: query,
+            schema: { $ref: '#/components/schemas/OrderStatus' },
+          }
+      responses:
+        '200': { description: Paginated orders with their customer and vendor }
+
+  /api/v1/orders/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    get:
+      tags: [Orders]
+      summary: Get one order with its customer, vendor, payments and status history
+      responses:
+        '200':
+          description: The order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderEnvelope' }
+        '404': { description: Order not found }
+    patch:
+      tags: [Orders]
+      summary: Set the vendor, the vendor cost or the due date
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                vendorId: { type: string, format: uuid }
+                vendorCost: { type: integer, minimum: 1, description: In kobo }
+                dueDate:
+                  {
+                    type: string,
+                    format: date,
+                    nullable: true,
+                    description: null removes the due date,
+                  }
+      responses:
+        '200': { description: Updated }
+        '404': { description: Order or vendor not found }
+        '409': { description: A completed or cancelled order cannot be changed }
+
+  /api/v1/orders/{id}/status:
+    post:
+      tags: [Orders]
+      summary: Move an order to its next status
+      description: |
+        Only the transitions in `allowedNextStatuses` are accepted. Business rules are checked as well:
+        the minimum deposit for `DEPOSIT_PAID`, a vendor and vendor cost for `SENT_TO_VENDOR`,
+        and a zero balance for `COMPLETED`. An email is sent to the customer for `DEPOSIT_PAID` and `READY_FOR_PICKUP`.
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: '#/components/schemas/OrderStatus' }
+                note: { type: string, maxLength: 255 }
+      responses:
+        '200': { description: Order moved }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404': { description: Order not found }
+        '409':
+          { description: 'A business rule failed (deposit, vendor or balance)' }
+        '422':
+          {
+            description: That status change is not allowed from the current status,
+          }
+
+  /api/v1/orders/{id}/payments:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    post:
+      tags: [Orders]
+      summary: Record a payment or a refund
+      description: |
+        Payments are never edited. A mistake is corrected with a `REFUND`.
+        The payment that brings the total to the minimum deposit confirms the order automatically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, amount, method]
+              properties:
+                type: { type: string, enum: [DEPOSIT, BALANCE, REFUND] }
+                amount: { type: integer, minimum: 1, description: In kobo }
+                method: { type: string, enum: [CASH, TRANSFER, POS] }
+      responses:
+        '201': { description: Payment recorded. Returns the updated order }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404': { description: Order not found }
+        '409':
+          {
+            description: 'More than the balance due, a refund above the amount paid, or the order is completed or cancelled',
+          }
+    get:
+      tags: [Orders]
+      summary: List the payments of an order
+      responses:
+        '200': { description: 'Payments, amountPaid and balanceDue' }
+        '404': { description: Order not found }
+
+  /api/v1/orders/{id}/notify:
+    post:
+      tags: [Orders]
+      summary: Send the "ready for pickup" email again
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+      responses:
+        '200':
+          {
+            description: Notification attempted. The result is saved in the notifications table,
+          }
+        '404': { description: Order not found }
+        '409': { description: The order is not READY_FOR_PICKUP }
+
+  /api/v1/ai/order-draft:
+    post:
+      tags: [AI]
+      summary: Turn a customer's message into a draft order
+      description: |
+        Calls the Groq API. The answer is only a suggestion (`status: SUGGESTION`, `needsReview: true`).
+        Nothing is saved. A person reviews it, then creates the order with `POST /orders`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text:
+                  type: string
+                  minLength: 10
+                  maxLength: 2000
+                  example: I need 200 wedding invitation cards, cream paper with gold foil, by 12 December
+      responses:
+        '200':
+          description: A draft order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      status: { type: string, example: SUGGESTION }
+                      needsReview: { type: boolean, example: true }
+                      draft:
+                        type: object
+                        properties:
+                          title: { type: string }
+                          quantity: { type: integer, nullable: true }
+                          specs: { type: string, nullable: true }
+                          dueDate:
+                            { type: string, format: date, nullable: true }
+                          missing:
+                            {
+                              type: array,
+                              items: { type: string },
+                              description: Details the customer did not give,
+                            }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503':
+          {
+            description: The AI service is unavailable. Enter the order manually,
+          }
+
+  /api/v1/admin/stats:
+    get:
+      tags: [Admin]
+      summary: Shop totals
+      responses:
+        '200':
+          {
+            description: 'Orders by status, outstanding balance and profit on completed orders',
+          }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      summary: List users
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Limit' }
+        - {
+            name: q,
+            in: query,
+            description: Search in name and email,
+            schema: { type: string },
+          }
+        - {
+            name: role,
+            in: query,
+            schema: { type: string, enum: [staff, admin] },
+          }
+      responses:
+        '200': { description: Paginated users }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/v1/admin/users/{id}/role:
+    patch:
+      tags: [Admin]
+      summary: Change a user's role
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [staff, admin] }
+      responses:
+        '200': { description: Role updated }
+        '400': { description: You cannot change your own role }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: User not found }
+
+  /api/v1/admin/users/{id}/status:
+    patch:
+      tags: [Admin]
+      summary: Activate or deactivate a user
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [isActive]
+              properties:
+                isActive: { type: boolean }
+      responses:
+        '200': { description: Status updated }
+        '400': { description: You cannot change your own account }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: User not found }
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: token
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+
+  schemas:
+    OrderStatus:
+      type: string
+      enum:
+        [
+          QUOTED,
+          DEPOSIT_PAID,
+          SENT_TO_VENDOR,
+          IN_PRODUCTION,
+          COLLECTED,
+          READY_FOR_PICKUP,
+          COMPLETED,
+          CANCELLED,
+        ]
+    Order:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        reference: { type: string, example: PB-2026-48213 }
+        customerId: { type: string, format: uuid }
+        vendorId: { type: string, format: uuid, nullable: true }
+        title: { type: string }
+        quantity: { type: integer }
+        specs: { type: string, nullable: true }
+        quoteAmount: { type: integer, description: In kobo }
+        vendorCost: { type: integer, nullable: true, description: In kobo }
+        dueDate: { type: string, format: date, nullable: true }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        amountPaid:
+          { type: integer, description: 'Payments minus refunds, in kobo' }
+        balanceDue:
+          {
+            type: integer,
+            description: 'quoteAmount minus amountPaid, in kobo',
+          }
+        allowedNextStatuses:
+          type: array
+          items: { $ref: '#/components/schemas/OrderStatus' }
+          description: The only statuses this order may move to now
+        customer: { type: object, description: Included when you get one order }
+        vendor:
+          {
+            type: object,
+            nullable: true,
+            description: Included when you get one order,
+          }
+        payments:
+          {
+            type: array,
+            items: { type: object },
+            description: Included when you get one order,
+          }
+        history:
+          {
+            type: array,
+            items: { type: object },
+            description: Every status change. Included when you get one order,
+          }
+    OrderEnvelope:
+      type: object
+      properties:
+        success: { type: boolean, example: true }
+        message: { type: string }
+        data:
+          type: object
+          properties:
+            order: { $ref: '#/components/schemas/Order' }
+    Pagination:
+      type: object
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        totalItems: { type: integer }
+        totalPages: { type: integer }
+        hasNextPage: { type: boolean }
+        hasPreviousPage: { type: boolean }
+
+  responses:
+    ValidationError:
+      description: One or more fields are invalid
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              success: { type: boolean, example: false }
+              message: { type: string, example: Validation failed }
+              errors:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    field: { type: string }
+                    message: { type: string }
+    Unauthorized:
+      description: Not logged in, or the session expired
+    Forbidden:
+      description: Logged in but the role is not allowed
+    RateLimited:
+      description: Too many requests. Try again later
+
+security:
+  - cookieAuth: []
