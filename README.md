@@ -20,8 +20,9 @@ npm run dev                   # starts the API with auto restart on http://local
 Default seeded accounts (ensure to change them in your `.env` and `scripts/seedDatabase.js`, if you are coding along with me):
 
 Role Email Password
-admin admin@printbridge.com ChangeIt123
-staff staff@printbridge.com PasswordNeedChange123
+admin admin@example.com ChangeMe123
+staff staff@example.com Password123
+These logins are for local testing only. Set ADMIN_EMAIL and ADMIN_PASSWORD in .env before seeding a real deployment.
 
 Run the unit tests with `npm test`. They need no database and no `.env`.
 
